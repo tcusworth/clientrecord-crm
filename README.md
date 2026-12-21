@@ -61,6 +61,7 @@ Bindings and variables are typed in `cloudflare-env.d.ts`. Features whose variab
 | `BUCKET` (R2 binding) | yes | Documents, transcripts, backups |
 | `CRM_ALLOWED_EMAILS` | recommended | Comma-separated owner emails. Other users need an active `team_members` row (owner/admin/editor/viewer). Falls back to `DEFAULT_OWNER_EMAIL` when unset |
 | `CRM_TOKEN_ENCRYPTION_KEY` | for integrations/email | Base64 AES key (e.g. `openssl rand -base64 32`). Encrypts stored OAuth tokens (Google, Microsoft, QuickBooks) and signs unsubscribe links |
+| `APP_URL` | for sequence email (var in `wrangler.jsonc`) | Public origin used for unsubscribe links in sequence emails, e.g. `https://clientrecordcrm.com`. Sequence emails are not sent while this or `CRM_TOKEN_ENCRYPTION_KEY` is missing |
 | `CF_ACCESS_TEAM_DOMAIN` | yes (var in `wrangler.jsonc`) | Cloudflare Access team domain (`https://tcusworth.cloudflareaccess.com`) |
 | `CF_ACCESS_AUD` | yes (secret) | Audience (AUD) tag of the Access application for the Worker's hostname; enables JWT verification |
 | `CF_ACCESS_ENFORCED` | var, `true` | See [Authentication](#authentication) |
