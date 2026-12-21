@@ -1,6 +1,7 @@
 import { env } from "cloudflare:workers";
 import { audit, can, crmUser, sha256 } from "@/lib/crm-auth";
 import { accountById, allPersonalAccounts, canConnectOwn, canManageAll, ownAccount, type IntegrationAccount } from "@/lib/integrations/accounts";
+import { olderEmailCount } from "@/lib/integrations/microsoft-text-refresh";
 import { googleConfigured, revokeGoogleToken } from "@/lib/google";
 import { importMeetilyEvent } from "@/lib/meetily-webhook";
 import { decryptToken, microsoftConfigured } from "@/lib/microsoft";
@@ -25,7 +26,7 @@ export async function GET(request:Request){
   const accountRows=(await env.DB.prepare("SELECT provider,account_email AS accountEmail,sync_email AS syncEmail,sync_calendar AS syncCalendar,auto_tasks AS autoTasks,last_synced_at AS lastSyncedAt FROM integration_accounts WHERE provider='quickbooks' AND user_email=''").all<Row>()).results;
   const [mineRows,allRows,names]=await Promise.all([Promise.all([ownAccount("microsoft",user.email),ownAccount("google",user.email)]),canManageAll(user)?allPersonalAccounts():Promise.resolve(null),teamNames()]);
   const mine=mineRows.filter((row):row is IntegrationAccount=>Boolean(row));
-  const personal={mine:mine.map(row=>accountView(row,names)),team:allRows?allRows.map(row=>accountView(row,names)):null};
+  const personal={mine:await Promise.all(mine.map(async row=>({...accountView(row,names),olderEmails:row.provider==="microsoft"?await olderEmailCount(row.id):0}))),team:allRows?allRows.map(row=>accountView(row,names)):null};
   const one=(provider:string)=>{const own=mine.find(item=>item.provider===provider),row=provider==="quickbooks"?accountRows[0]:own&&{accountEmail:own.account_email,syncEmail:own.sync_email,syncCalendar:own.sync_calendar,autoTasks:own.auto_tasks,lastSyncedAt:own.last_synced_at};return {provider,configured:provider==="microsoft"?microsoftConfigured():provider==="quickbooks"?quickbooksConfigured():googleConfigured(),connected:Boolean(row),accountEmail:row?.accountEmail||"",syncEmail:row?Boolean(row.syncEmail):true,syncCalendar:row?Boolean(row.syncCalendar):true,autoTasks:row?Boolean(row.autoTasks):true,lastSyncedAt:row?.lastSyncedAt||null};};
   if(!can(user,"integrations.manage"))return Response.json({accounts:[one("microsoft"),one("google"),one("quickbooks")],meetily:null,personal});
   const [keys,events,deals]=await Promise.all([

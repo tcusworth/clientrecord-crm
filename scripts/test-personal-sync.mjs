@@ -26,10 +26,11 @@ INSERT INTO deals(id,name,company,company_id,contact_id,stage,stage_key,pipeline
   let tokenReply = () => Response.json({ access_token: "fresh", expires_in: 3600 });
   let apiStatus = 200;
   const calls = [];
-  globalThis.fetch = async (url) => {
+  globalThis.fetch = async (url, init) => {
     const u = String(url); calls.push(u);
     if (u.includes("/oauth2/v2.0/token") || u === "https://oauth2.googleapis.com/token") return tokenReply();
     if (apiStatus !== 200) return Response.json({ error: { message: "Unauthorized" } }, { status: apiStatus });
+    if (u === "https://graph.microsoft.com/v1.0/$batch") return Response.json({ responses: JSON.parse(init.body).requests.map(({ id }) => ({ id, status: 200, body: { body: { contentType: "text", content: "body" } } })) });
     if (u.startsWith("https://graph.microsoft.com/v1.0/me?")) return Response.json({ mail: "box@corp.com" });
     if (u.startsWith("https://graph.microsoft.com/v1.0/me/messages?")) return Response.json({ value: [
       { id: "m1", conversationId: "c1", subject: "Pricing question", bodyPreview: "Can you send pricing?", from: { emailAddress: { address: "Client@Acme.test" } }, toRecipients: [{ emailAddress: { address: "box@corp.com" } }], receivedDateTime: past(1), hasAttachments: false },

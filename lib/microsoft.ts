@@ -28,4 +28,21 @@ export async function refreshMicrosoft(refreshToken: string) {
   const data = await response.json() as Record<string, unknown>; if (!response.ok) throw Object.assign(new Error(String(data.error_description || "Microsoft token refresh failed.")), { code: String(data.error || ""), status: response.status }); return data;
 }
 
-export async function graph(path: string, token: string) { const response = await fetch(`https://graph.microsoft.com/v1.0${path}`, { headers: { authorization: `Bearer ${token}`, Prefer: 'outlook.timezone="UTC", outlook.body-content-type="text"' } }); const data = await response.json() as Record<string, unknown>; if (!response.ok) throw Object.assign(new Error(String((data.error as { message?: string } | undefined)?.message || "Microsoft Graph request failed.")), { status: response.status }); return data; }
+export const GRAPH = "https://graph.microsoft.com/v1.0";
+// immutableIds: message ids that stay the same when Outlook moves the message to another folder.
+const prefer = (immutableIds: boolean) => `outlook.timezone="UTC", outlook.body-content-type="text"${immutableIds ? ', IdType="ImmutableId"' : ""}`;
+export async function graph(path: string, token: string, immutableIds = false) { const response = await fetch(`${GRAPH}${path}`, { headers: { authorization: `Bearer ${token}`, Prefer: prefer(immutableIds) } }); const data = await response.json() as Record<string, unknown>; if (!response.ok) throw Object.assign(new Error(String((data.error as { message?: string } | undefined)?.message || "Microsoft Graph request failed.")), { status: response.status }); return data; }
+export type GraphReply = { status: number; body: Record<string, unknown> };
+/** Up to 20 GETs in one request; replies come back in the order asked. An expired token throws like graph(). */
+export async function graphBatch(paths: string[], token: string, immutableIds = false): Promise<GraphReply[]> {
+  const requests = paths.map((url, id) => ({ id: String(id), method: "GET", url, headers: { Prefer: prefer(immutableIds) } }));
+  const response = await fetch(`${GRAPH}/$batch`, { method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" }, body: JSON.stringify({ requests }) });
+  const data = await response.json() as { responses?: Array<{ id: string; status: number; body?: Record<string, unknown> }>; error?: { message?: string } };
+  if (!response.ok) throw Object.assign(new Error(data.error?.message || "Microsoft Graph request failed."), { status: response.status });
+  const byId = new Map((data.responses || []).map(reply => [reply.id, reply]));
+  return requests.map(({ id }) => {
+    const reply = byId.get(id), status = reply?.status ?? 503;
+    if (status === 401) throw Object.assign(new Error("Microsoft rejected the access token."), { status });
+    return { status, body: reply?.body || {} };
+  });
+}

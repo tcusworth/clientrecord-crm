@@ -25,8 +25,9 @@ INSERT INTO automation_sequences(id,name,created_at,updated_at) VALUES (1,'Seq',
   // mail: {id, from, to[]}; meetings: {id, organizer, attendees[]}
   let mail = [], meetings = [];
   const gmailBy = (id) => mail.find((m) => m.id === id);
-  globalThis.fetch = async (url) => {
+  globalThis.fetch = async (url, init) => {
     const u = String(url);
+    if (u === "https://graph.microsoft.com/v1.0/$batch") return Response.json({ responses: JSON.parse(init.body).requests.map(({ id }) => ({ id, status: 200, body: { body: { contentType: "text", content: "body" } } })) });
     if (u.startsWith("https://graph.microsoft.com/v1.0/me?")) return Response.json({ mail: OWN });
     if (u.startsWith("https://graph.microsoft.com/v1.0/me/messages?")) return Response.json({ value: mail.map((m) => ({ id: m.id, conversationId: `c-${m.id}`, subject: `S ${m.id}`, bodyPreview: "body", from: { emailAddress: { address: m.from } }, toRecipients: m.to.map((address) => ({ emailAddress: { address } })), receivedDateTime: past(1), hasAttachments: false })) });
     if (u.startsWith("https://graph.microsoft.com/v1.0/me/calendarView?")) return Response.json({ value: meetings.map((e) => ({ id: e.id, subject: `M ${e.id}`, start: { dateTime: past(2) }, end: { dateTime: past(2) }, organizer: { emailAddress: { address: e.organizer } }, attendees: e.attendees.map((address) => ({ emailAddress: { address } })) })) });
