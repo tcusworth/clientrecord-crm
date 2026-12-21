@@ -1,4 +1,4 @@
-// Sequence emails carry a working opt-out, and bounces/complaints on any Resend email suppress the contact.
+// Sequence emails carry a working opt-out, and bounces/complaints on any email this app sent suppress the contact.
 import assert from "node:assert/strict";
 import { createHmac } from "node:crypto";
 import { createTestContext } from "./test-helpers.mjs";
@@ -28,6 +28,7 @@ try {
   assert.ok(link.startsWith("https://crm.example.com/unsubscribe?email=casey%40acme.test&token="), link);
   assert.ok(oneClick.startsWith("https://crm.example.com/api/unsubscribe?email=casey%40acme.test&token="), oneClick);
   assert.equal(email.headers["List-Unsubscribe-Post"], "List-Unsubscribe=One-Click");
+  assert.deepEqual(email.tags, [{ name: "app", value: "clientrecord" }]);
 
   // 2. GET only redirects to the confirmation page; the one-click POST unsubscribes; the next step is not sent.
   const get = unsubscribe.GET(new Request(oneClick));
@@ -62,9 +63,11 @@ try {
   assert.equal(sent.length, 1);
 } finally { globalThis.fetch = realFetch; console.error = realError; }
 
-// 5. Webhook failures without a broadcast_id suppress the contact.
+// 5. Webhook failures on our own mail (tagged, no broadcast_id) suppress the contact.
 let delivery = 0;
-async function deliver(type, data) {
+const ours = { app: "clientrecord" };
+async function deliver(type, { tags = ours, ...rest }) {
+  const data = tags ? { ...rest, tags } : rest;
   const payload = JSON.stringify({ type, created_at: "2026-12-21T10:00:00Z", data }), id = `msg_${++delivery}`, timestamp = String(Math.floor(Date.now() / 1000));
   const signature = createHmac("sha256", Buffer.from(secret, "base64")).update(`${id}.${timestamp}.${payload}`).digest("base64");
   const response = await webhook.POST(new Request("https://crm.example.com/api/resend/webhook", { method: "POST", headers: { "svix-id": id, "svix-timestamp": timestamp, "svix-signature": `v1,${signature}` }, body: payload }));
@@ -95,10 +98,17 @@ assert.deepEqual([contact("gale"), contact("hana")].map(row => row.reason), ["su
 await deliver("email.delivered", { email_id: "e-ivan", to: ["ivan@acme.test"] });
 assert.deepEqual(contact("ivan"), { subscribed: 1, reason: null });
 
-// Campaign events still update counters and suppress.
+// The Resend account is shared: other apps' failures are neither logged nor suppressed.
+for (const [index, foreign] of [{ tags: null }, { tags: { app: "other" } }, { tags: null, broadcast_id: "someone-elses" }].entries()) {
+  for (const type of ["email.bounced", "email.complained", "email.suppressed", "email.unsubscribed"]) await deliver(type, { email_id: `foreign-${index}`, to: ["ivan@acme.test"], ...foreign });
+}
+assert.deepEqual(contact("ivan"), { subscribed: 1, reason: null }); assert.equal(logs("ivan"), 0);
+assert.equal(one("SELECT count(*) AS count FROM suppressions WHERE email='ivan@acme.test'").count, 0);
+
+// Campaign events (matched by broadcast, untagged) still update counters and suppress.
 sqlite.exec("INSERT INTO campaigns(id,name,subject,audience,resend_broadcast_id,created_at,updated_at) VALUES (1,'News','News','All subscribed contacts','b-1','now','now')");
-await deliver("email.bounced", { broadcast_id: "b-1", email_id: "e-ivan-2", to: ["ivan@acme.test"], bounce: { type: "Permanent" } });
+await deliver("email.bounced", { tags: null, broadcast_id: "b-1", email_id: "e-ivan-2", to: ["ivan@acme.test"], bounce: { type: "Permanent" } });
 assert.equal(one("SELECT bounced_count AS count FROM campaigns WHERE id=1").count, 1);
 assert.deepEqual(contact("ivan"), { subscribed: 0, reason: "bounced" });
 
-console.log("PASS: sequence emails include unsubscribe links and one-click headers, and bounces/complaints on any email suppress the contact once.");
+console.log("PASS: sequence emails include unsubscribe links and one-click headers, and bounces/complaints on our own mail (not other apps on the shared Resend account) suppress the contact once.");
