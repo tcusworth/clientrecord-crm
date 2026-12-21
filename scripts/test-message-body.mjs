@@ -85,8 +85,9 @@ globalThis.fetch = async (url, init) => {
   const u = String(url);
   if (u.includes("/me?")) return Response.json({ mail: "box@corp.test" });
   if (u.includes("/me/calendarView?")) return Response.json({ value: [] });
-  assert.match(u, /\/me\/messages\?.*\$select=[^&]*\bbody\b/); assert.match(new Headers(init.headers).get("prefer"), /outlook\.body-content-type="text"/);
-  return Response.json({ value: [message("in", "client@acme.test", "box@corp.test", long), message("out", "box@corp.test", "client@acme.test", "Attached.")] });
+  const messages = [message("in", "client@acme.test", "box@corp.test", long), message("out", "box@corp.test", "client@acme.test", "Attached.")];
+  if (u.endsWith("/$batch")) return Response.json({ responses: JSON.parse(init.body).requests.map(({ id, url: path, headers }) => { assert.match(headers.Prefer, /outlook\.body-content-type="text"/); return { id, status: 200, body: { body: messages.find((item) => path.startsWith(`/me/messages/${item.id}?`)).body } }; }) });
+  assert.match(u, /\/me\/messages\?/); return Response.json({ value: messages.map((item) => ({ ...item, body: undefined })) });
 };
 const ms = await load("lib/integrations/microsoft-sync.ts").syncMicrosoftAccount(await load("lib/integrations/accounts.ts").ownAccount("microsoft", "editor@example.com"));
 assert.deepEqual([ms.emails, ms.linked], [2, 2]);
