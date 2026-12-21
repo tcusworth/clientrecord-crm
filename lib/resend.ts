@@ -6,8 +6,14 @@ export function resendConfigured() {
   return Boolean(env.RESEND_API_KEY);
 }
 
+// The Resend account is shared with other apps, and its webhook reports on all of their mail. Every email sent through
+// resend() carries this tag, which Resend echoes back in webhook events, so ours can be told apart.
+const APP_TAG = { name: "app", value: "clientrecord" };
+export function isOwnEmail(tags: unknown) { return (tags as Record<string, unknown> | null | undefined)?.[APP_TAG.name] === APP_TAG.value; }
+
 export async function resend(path: string, init: RequestInit = {}) {
   let requestBody:Json={};try{requestBody=typeof init.body==="string"?JSON.parse(init.body):{}}catch{}
+  if (path === "/emails") init = {...init,body:JSON.stringify({...requestBody,tags:[...(Array.isArray(requestBody.tags)?requestBody.tags:[]),APP_TAG]})};
   const log=async(message:string)=>{try{const to=Array.isArray(requestBody.to)?String(requestBody.to[0]||""):String(requestBody.to||"");await env.DB.prepare("INSERT INTO delivery_logs(provider,kind,status,recipient,subject,error,context,created_at) VALUES ('resend',?,'Failed',?,?,?,?,datetime('now'))").bind(path.includes("broadcast")?"campaign":"email",to,String(requestBody.subject||""),message,JSON.stringify({path})).run();}catch{}}
   if (!env.RESEND_API_KEY) {const message="Resend is not connected yet.";await log(message);throw new Error(message);}
   try{

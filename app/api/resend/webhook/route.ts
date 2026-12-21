@@ -1,7 +1,7 @@
 import { env } from "cloudflare:workers";
-import { verifyResendWebhook } from "@/lib/resend";
+import { isOwnEmail, verifyResendWebhook } from "@/lib/resend";
 
-type Webhook = { type?: string; created_at?: string; data?: { broadcast_id?: string; email_id?: string; to?: string[]; bounce?: { type?: string } } };
+type Webhook = { type?: string; created_at?: string; data?: { broadcast_id?: string; email_id?: string; to?: string[]; bounce?: { type?: string }; tags?: Record<string, string> } };
 
 const FAILURES = ["email.bounced", "email.complained", "email.suppressed"];
 
@@ -14,7 +14,7 @@ function suppress(recipient: string, reason: string, occurredAt: string) {
   ];
 }
 
-// Logs the failure and suppresses the recipient for every kind of email: campaigns, sequences and one-to-one.
+// Logs the failure and suppresses the recipient for every kind of email we send: campaigns, sequences and one-to-one.
 // Both happen in one batch, so a retried webhook either finds the log row (already handled) or redoes everything.
 async function recordFailure(event: Webhook, type: string, occurredAt: string, payload: string) {
   const reason = type.replace("email.",""), emailId = event.data?.email_id || null, bounceType = event.data?.bounce?.type;
@@ -36,9 +36,10 @@ export async function POST(request: Request) {
   const broadcastId = event.data?.broadcast_id;
   if (!event.type?.startsWith("email.")) return Response.json({ accepted: true });
   const recipient = event.data?.to?.[0] || null, occurredAt = event.created_at || new Date().toISOString();
+  const campaign = broadcastId ? await env.DB.prepare("SELECT id FROM campaigns WHERE resend_broadcast_id=?").bind(broadcastId).first<{ id: number }>() : null;
+  // Ignore mail that other apps on the same Resend account sent: ours is one of our campaigns or carries our tag.
+  if (!campaign && !isOwnEmail(event.data?.tags)) return Response.json({ accepted: true });
   if (FAILURES.includes(event.type)) await recordFailure(event,event.type,occurredAt,payload);
-  if (!broadcastId) return Response.json({ accepted: true });
-  const campaign = await env.DB.prepare("SELECT id FROM campaigns WHERE resend_broadcast_id=?").bind(broadcastId).first<{ id: number }>();
   if (!campaign) return Response.json({ accepted: true });
   const eventId = request.headers.get("svix-id") || `${event.type}:${event.data?.email_id}:${event.created_at}`;
   const inserted = await env.DB.prepare("INSERT OR IGNORE INTO campaign_events (campaign_id,provider_event_id,type,email_id,recipient,occurred_at,payload) VALUES (?,?,?,?,?,?,?)").bind(campaign.id,eventId,event.type,event.data?.email_id||null,recipient,occurredAt,payload).run();
