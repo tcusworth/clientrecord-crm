@@ -18,7 +18,7 @@ Create a Cloudflare Access service token and add a Service Auth allow policy to 
 - The Meetily meeting ID is the idempotency key. Repeated identical deliveries are counted but not duplicated.
 - A changed delivery for the same meeting updates the existing CRM meeting.
 - ClientRecord attempts to match one open deal by explicit deal ID, attendee email, company domain, then exact company name.
-- Ambiguous or unmatched meetings appear in **Integrations → Meeting association queue**.
+- Ambiguous or unmatched meetings appear in **Integrations → Meetings to review**.
 - Transcripts are stored as deal documents in private R2 object storage. Audio is never uploaded.
 - The deal timeline receives a completed meeting activity, attendees, structured decisions, commitments, risks, and next steps.
 
