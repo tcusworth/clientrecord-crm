@@ -84,8 +84,17 @@ export async function runStagnationAlerts() {
 }
 
 export async function runInboxSlaAlerts() {
-  const overdue=(await env.DB.prepare("SELECT m.id,m.owner,m.subject,m.deal_id AS dealId FROM inbox_messages m WHERE m.direction='Inbound' AND m.status NOT IN ('Resolved') AND m.response_due_at IS NOT NULL AND datetime(m.response_due_at)<datetime('now')").all<Row>()).results;let created=0;
-  for(const message of overdue){await env.DB.prepare("UPDATE inbox_messages SET status='Overdue',updated_at=datetime('now') WHERE id=?").bind(message.id).run();const key=`inbox:${message.id}:${new Date().toISOString().slice(0,10)}`,exists=await env.DB.prepare("SELECT id FROM notifications WHERE kind='inbox_sla' AND entity_id=? AND created_at>=datetime('now','-1 day')").bind(key).first();if(exists)continue;await notify(String(message.owner||ownerEmail()),"inbox_sla",`Response overdue: ${String(message.subject||"customer email")}`,"An inbound customer email has passed its response target.","inbox",key,"/?view=inbox");created++;}return created;
+  // An email answered later in its conversation (from Outlook, Gmail or the shared inbox) is done; nobody needs reminding.
+  await env.DB.prepare("UPDATE inbox_messages SET status='Resolved',first_response_at=COALESCE(first_response_at,(SELECT min(r.occurred_at) FROM inbox_messages r WHERE r.thread_key=inbox_messages.thread_key AND r.direction='Outbound' AND r.occurred_at>inbox_messages.occurred_at)),updated_at=datetime('now') WHERE direction='Inbound' AND status NOT IN ('Resolved') AND thread_key IS NOT NULL AND EXISTS (SELECT 1 FROM inbox_messages r WHERE r.thread_key=inbox_messages.thread_key AND r.direction='Outbound' AND r.occurred_at>inbox_messages.occurred_at)").run();
+  const overdue=(await env.DB.prepare("SELECT m.id,m.owner,m.subject FROM inbox_messages m WHERE m.direction='Inbound' AND m.status NOT IN ('Resolved') AND m.response_due_at IS NOT NULL AND datetime(m.response_due_at)<datetime('now')").all<Row>()).results;let created=0;
+  for(const message of overdue){
+    await env.DB.prepare("UPDATE inbox_messages SET status='Overdue',updated_at=datetime('now') WHERE id=? AND status<>'Overdue'").bind(message.id).run();
+    // One notice per email, ever. Older notices were keyed by day (inbox:<id>:<date>), so match those too.
+    const key=`inbox:${message.id}`,exists=await env.DB.prepare("SELECT id FROM notifications WHERE kind='inbox_sla' AND (entity_id=? OR entity_id LIKE ?) LIMIT 1").bind(key,`${key}:%`).first();
+    if(exists)continue;
+    await notify(String(message.owner||ownerEmail()),"inbox_sla",`Response overdue: ${String(message.subject||"customer email")}`,"An inbound customer email has passed its response target.","inbox",key,"/?view=inbox");created++;
+  }
+  return created;
 }
 
 // Single source of truth for backups/exports, ordered so every table follows the tables its foreign keys reference (insert order; delete in reverse).
