@@ -42,6 +42,8 @@
   // overwrites it. Until it is set, CF_ACCESS_ENFORCED=true makes every request fail closed.
   // Everything else sensitive (Resend, OAuth, OpenAI, ...) is a secret too; see README.
   "vars": {
+    // Public origin for links in emails sent by the cron job, which has no request to read it from.
+    "APP_URL": "https://clientrecordcrm.com",
     "CF_ACCESS_TEAM_DOMAIN": "https://tcusworth.cloudflareaccess.com",
     "CF_ACCESS_ENFORCED": "true"
   }

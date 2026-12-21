@@ -80,8 +80,19 @@ export async function unsubscribeToken(email: string) {
   return btoa(String.fromCharCode(...await unsubscribeMac(email))).replaceAll("+","-").replaceAll("/","_").replaceAll("=","");
 }
 
-export async function unsubscribeUrl(email: string, origin: string) {
-  return `${origin.replace(/\/+$/,"")}/unsubscribe?email=${encodeURIComponent(normalizeEmail(email))}&token=${await unsubscribeToken(email)}`;
+async function unsubscribeLink(email: string, origin: string, path: string) {
+  return `${origin.replace(/\/+$/,"")}${path}?email=${encodeURIComponent(normalizeEmail(email))}&token=${await unsubscribeToken(email)}`;
+}
+export async function unsubscribeUrl(email: string, origin: string) { return unsubscribeLink(email, origin, "/unsubscribe"); }
+
+// Unsubscribe link and RFC 8058 one-click headers for mail sent outside Resend broadcasts (broadcasts get Resend's own).
+// Throws when APP_URL or the signing key is missing, so marketing mail never goes out without a working opt-out.
+export async function unsubscribeOptions(email: string) {
+  if (!env.APP_URL) throw new Error("APP_URL is not configured, so an unsubscribe link cannot be added.");
+  return {
+    url: await unsubscribeUrl(email, env.APP_URL),
+    headers: { "List-Unsubscribe": `<${await unsubscribeLink(email, env.APP_URL, "/api/unsubscribe")}>`, "List-Unsubscribe-Post": "List-Unsubscribe=One-Click" },
+  };
 }
 
 export async function verifyUnsubscribeToken(email: string, token: string) {

@@ -3,7 +3,7 @@ import { createTestContext } from "./test-helpers.mjs";
 import { matchHeaders } from "../node_modules/vinext/dist/config/config-matchers.js";
 import { applyConfigHeadersToResponse } from "../node_modules/vinext/dist/server/config-headers.js";
 
-const { sqlite, load } = createTestContext({ RESEND_API_KEY: "re_test" });
+const { sqlite, load } = createTestContext({ APP_URL: "https://crm.example.com", CRM_TOKEN_ENCRYPTION_KEY: "test-key", RESEND_API_KEY: "re_test" });
 const owner = "owner@example.com";
 const headers = email => ({ "oai-authenticated-user-id": `user-${email}`, "oai-authenticated-user-email": email, "content-type": "application/json" });
 const sent = [];
