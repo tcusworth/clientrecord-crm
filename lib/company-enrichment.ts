@@ -100,6 +100,16 @@ export async function enrichCompanyWebsite(domain:string,website?:string):Promis
 function tregText(value:unknown,max=1200){return String(value??"").trim().slice(0,max)}
 function tregUrl(value:unknown,base:string){const raw=tregText(value,1000);if(!raw)return "";return absoluteUrl(/^https?:\/\//i.test(raw)?raw:`https://${raw}`,base)}
 
+function tregHeadquarters(location:unknown,country:unknown){
+  const text=tregText(location,240),code=tregText(country,8).toUpperCase();
+  if(!text)return code.length===2?(()=>{try{return new Intl.DisplayNames(["en"],{type:"region"}).of(code)||code}catch{return code}})():tregText(country,120);
+  if(text.includes(","))return text;
+  let name="";if(/^[A-Z]{2}$/.test(code)){try{name=new Intl.DisplayNames(["en"],{type:"region"}).of(code)||""}catch{name=""}}
+  const candidates=[name,name==="United States"?"USA":""].filter(Boolean);
+  for(const candidate of candidates){if(text.length>candidate.length&&text.toLowerCase().endsWith(` ${candidate.toLowerCase()}`))return `${text.slice(0,text.length-candidate.length).trim()}, ${text.slice(text.length-candidate.length)}`}
+  return text;
+}
+
 const TREG_ENRICH_URL="https://treg.to/call/treg.companies.enrich";
 const TREG_MAX_COST_USD="0.10";
 
@@ -116,7 +126,7 @@ export async function enrichCompanyTreg(token:string,input:{name:string;domain?:
   if(!response.ok)throw new Error(`treg company enrichment failed (HTTP ${response.status}).`);
   const payload=await response.json() as Record<string,unknown>,org=(payload.output&&typeof payload.output==="object"?payload.output:payload) as Record<string,unknown>;
   if(!org||(!tregText(org.name)&&!tregText(org.domain)))throw new Error("treg did not find a matching company.");
-  const resolvedDomain=normalizedCompanyDomain(org.domain??domain),fallback=`https://${resolvedDomain||domain||"example.com"}`,resolvedWebsite=tregUrl(org.website??resolvedDomain,fallback),resolvedLinkedIn=tregUrl(org.linkedin_url??linkedinUrl,resolvedWebsite||fallback),summary=tregText(org.description),industry=tregText(org.industry,160),headquarters=tregText(org.location,240)||tregText(org.country,120),employees=tregText(org.employees,80);
+  const resolvedDomain=normalizedCompanyDomain(org.domain??domain),fallback=`https://${resolvedDomain||domain||"example.com"}`,resolvedWebsite=tregUrl(org.website??resolvedDomain,fallback),resolvedLinkedIn=tregUrl(org.linkedin_url??linkedinUrl,resolvedWebsite||fallback),summary=tregText(org.description),industry=tregText(org.industry,160),headquarters=tregHeadquarters(org.location,org.country),employees=tregText(org.employees,80);
   const evidence=[industry&&"treg industry",headquarters&&"treg location",employees&&"treg employee range",tregText(org.revenue)&&"treg revenue range",resolvedLinkedIn&&"treg LinkedIn profile"].filter(Boolean) as string[];
   const confidence=Math.min(95,70+(resolvedDomain?10:0)+(resolvedWebsite?5:0)+(industry?4:0)+(headquarters?3:0)+(employees?3:0));
   return {website:resolvedWebsite,domain:resolvedDomain,summary,industry,headquarters,linkedin_url:resolvedLinkedIn,logo_url:"",employee_range:employees,source:"treg company enrichment",confidence,evidence};
