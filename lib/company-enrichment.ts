@@ -11,7 +11,6 @@ export type CompanyEnrichmentProposal = {
   confidence:number;
   evidence:string[];
 };
-type ApolloOrganization=Record<string,unknown>;
 
 const publicEmailDomains=new Set(["aol.com","gmail.com","googlemail.com","hotmail.com","icloud.com","live.com","mail.com","me.com","msn.com","outlook.com","proton.me","protonmail.com","yahoo.com","ymail.com"]);
 const blockedHosts=new Set(["0.0.0.0","127.0.0.1","localhost","metadata.google.internal"]);
@@ -98,25 +97,27 @@ export async function enrichCompanyWebsite(domain:string,website?:string):Promis
   return {website:finalUrl,domain:safeDomain,summary,industry,headquarters,linkedin_url:linkedin,logo_url:logo,employee_range:employees,source:finalUrl,confidence,evidence};
 }
 
-function apolloText(value:unknown,max=1200){return String(value??"").trim().slice(0,max)}
-function apolloUrl(value:unknown,base:string){const raw=apolloText(value,1000);if(!raw)return "";return absoluteUrl(/^https?:\/\//i.test(raw)?raw:`https://${raw}`,base)}
-function apolloHeadquarters(org:ApolloOrganization){return [org.city,org.state,org.country].map(value=>apolloText(value,120)).filter(Boolean).join(", ")}
-function apolloEmployees(org:ApolloOrganization){const raw=org.estimated_num_employees??org.employee_count??org.num_employees??org.employee_range;const count=Number(raw);return Number.isFinite(count)&&count>0?`~${Math.round(count).toLocaleString()}`:apolloText(raw,80)}
+function tregText(value:unknown,max=1200){return String(value??"").trim().slice(0,max)}
+function tregUrl(value:unknown,base:string){const raw=tregText(value,1000);if(!raw)return "";return absoluteUrl(/^https?:\/\//i.test(raw)?raw:`https://${raw}`,base)}
 
-export async function enrichCompanyApollo(apiKey:string,input:{name:string;domain?:string;website?:string;linkedinUrl?:string}):Promise<CompanyEnrichmentProposal>{
-  const key=apiKey.trim();if(!key)throw new Error("Apollo is not configured. Add APOLLO_API_KEY as a secure Site secret.");
-  const domain=normalizedCompanyDomain(input.domain||input.website),website=apolloUrl(input.website,`https://${domain||"example.com"}`),linkedinUrl=apolloUrl(input.linkedinUrl,website||`https://${domain||"example.com"}`);
-  if(!domain&&!website&&!linkedinUrl)throw new Error("Add a company website or business-email contact before Apollo enrichment.");
-  const url=new URL("https://api.apollo.io/api/v1/organizations/enrich");
-  if(domain)url.searchParams.set("domain",domain);if(website)url.searchParams.set("website",website);if(linkedinUrl)url.searchParams.set("linkedin_url",linkedinUrl);if(input.name.trim())url.searchParams.set("name",input.name.trim().slice(0,240));
-  const response=await fetch(url,{headers:{accept:"application/json","x-api-key":key}});
-  if(response.status===401||response.status===403)throw new Error("Apollo rejected the configured API key or it does not have company-enrichment access.");
-  if(response.status===429)throw new Error("Apollo rate limit reached. Try again in a moment.");
-  if(!response.ok)throw new Error(`Apollo company enrichment failed (HTTP ${response.status}).`);
-  const payload=await response.json() as Record<string,unknown>,org=(payload.organization&&typeof payload.organization==="object"?payload.organization:payload) as ApolloOrganization;
-  if(!org||(!apolloText(org.id)&&!apolloText(org.name)))throw new Error("Apollo did not find a matching company.");
-  const resolvedDomain=normalizedCompanyDomain(org.primary_domain??org.domain??domain),resolvedWebsite=apolloUrl(org.website_url??org.website??website,`https://${resolvedDomain||domain||"example.com"}`),resolvedLinkedIn=apolloUrl(org.linkedin_url??org.linkedin??linkedinUrl,resolvedWebsite||`https://${resolvedDomain||domain||"example.com"}`),logo=apolloUrl(org.logo_url??org.logo,resolvedWebsite||`https://${resolvedDomain||domain||"example.com"}`),summary=apolloText(org.short_description??org.description,1200),industry=apolloText(org.industry,160),headquarters=apolloHeadquarters(org),employees=apolloEmployees(org);
-  const evidence=[industry&&"Apollo industry",headquarters&&"Apollo headquarters",employees&&"Apollo employee estimate",apolloText(org.annual_revenue)&&"Apollo revenue data",apolloText(org.latest_funding_round)&&"Apollo funding data",resolvedLinkedIn&&"Apollo LinkedIn profile",logo&&"Apollo company logo"].filter(Boolean) as string[];
-  const confidence=Math.min(98,72+(resolvedDomain?10:0)+(resolvedWebsite?5:0)+(industry?4:0)+(headquarters?3:0)+(employees?3:0));
-  return {website:resolvedWebsite,domain:resolvedDomain,summary,industry,headquarters,linkedin_url:resolvedLinkedIn,logo_url:logo,employee_range:employees,source:"Apollo organization enrichment",confidence,evidence};
+const TREG_ENRICH_URL="https://treg.to/call/treg.companies.enrich";
+const TREG_MAX_COST_USD="0.10";
+
+export async function enrichCompanyTreg(token:string,input:{name:string;domain?:string;website?:string;linkedinUrl?:string}):Promise<CompanyEnrichmentProposal>{
+  const key=token.trim();if(!key)throw new Error("treg is not configured. Add TREG_TOKEN as a secure Site secret.");
+  const domain=normalizedCompanyDomain(input.domain||input.website),linkedinUrl=tregText(input.linkedinUrl,1000);
+  if(!domain&&!linkedinUrl)throw new Error("Add a company website or business-email contact before treg enrichment.");
+  const body:Record<string,string>={};
+  if(domain)body.domain=domain;if(linkedinUrl)body.linkedin_url=linkedinUrl;if(input.name.trim())body.name=input.name.trim().slice(0,240);
+  const response=await fetch(TREG_ENRICH_URL,{method:"POST",headers:{accept:"application/json","content-type":"application/json","x-treg-token":key,"x-treg-route-max-cost":TREG_MAX_COST_USD},body:JSON.stringify(body)});
+  if(response.status===401||response.status===403)throw new Error("treg rejected the configured token or the team has no balance.");
+  if(response.status===402)throw new Error("treg balance is too low for company enrichment.");
+  if(response.status===429)throw new Error("treg rate limit reached. Try again in a moment.");
+  if(!response.ok)throw new Error(`treg company enrichment failed (HTTP ${response.status}).`);
+  const payload=await response.json() as Record<string,unknown>,org=(payload.output&&typeof payload.output==="object"?payload.output:payload) as Record<string,unknown>;
+  if(!org||(!tregText(org.name)&&!tregText(org.domain)))throw new Error("treg did not find a matching company.");
+  const resolvedDomain=normalizedCompanyDomain(org.domain??domain),fallback=`https://${resolvedDomain||domain||"example.com"}`,resolvedWebsite=tregUrl(org.website??resolvedDomain,fallback),resolvedLinkedIn=tregUrl(org.linkedin_url??linkedinUrl,resolvedWebsite||fallback),summary=tregText(org.description),industry=tregText(org.industry,160),headquarters=tregText(org.location,240)||tregText(org.country,120),employees=tregText(org.employees,80);
+  const evidence=[industry&&"treg industry",headquarters&&"treg location",employees&&"treg employee range",tregText(org.revenue)&&"treg revenue range",resolvedLinkedIn&&"treg LinkedIn profile"].filter(Boolean) as string[];
+  const confidence=Math.min(95,70+(resolvedDomain?10:0)+(resolvedWebsite?5:0)+(industry?4:0)+(headquarters?3:0)+(employees?3:0));
+  return {website:resolvedWebsite,domain:resolvedDomain,summary,industry,headquarters,linkedin_url:resolvedLinkedIn,logo_url:"",employee_range:employees,source:"treg company enrichment",confidence,evidence};
 }

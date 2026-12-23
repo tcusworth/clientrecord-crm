@@ -17,7 +17,7 @@ declare namespace Cloudflare {
     GOOGLE_CLIENT_ID?: string;
     GOOGLE_CLIENT_SECRET?: string;
     OPENAI_API_KEY?: string;
-    APOLLO_API_KEY?: string;
+    TREG_TOKEN?: string;
     QUICKBOOKS_CLIENT_ID?: string;
     QUICKBOOKS_CLIENT_SECRET?: string;
     QUICKBOOKS_ENVIRONMENT?: string;

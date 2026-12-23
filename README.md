@@ -72,7 +72,7 @@ Bindings and variables are typed in `cloudflare-env.d.ts`. Features whose variab
 | `QUICKBOOKS_CLIENT_ID`, `QUICKBOOKS_CLIENT_SECRET` | optional | QuickBooks Online billing connection |
 | `QUICKBOOKS_ENVIRONMENT` | optional | `sandbox` to use the Intuit sandbox API; production otherwise |
 | `QUICKBOOKS_DEFAULT_ITEM_ID` | optional | QuickBooks item used for invoice lines |
-| `APOLLO_API_KEY` | optional | Company enrichment via Apollo |
+| `TREG_TOKEN` | optional | Company enrichment via treg |
 
 OAuth redirect URIs follow `https://<host>/api/{google,microsoft,quickbooks}/callback`.
 
@@ -209,7 +209,7 @@ Treat `5xx` as a retry and `4xx` as a payload bug to fix. The route retries once
 - **OpenAI** – AI record fields, follow-up drafts, meeting intelligence, proposals (governed via AI settings)
 - **Google** and **Microsoft Graph** – personal Gmail/Calendar and Microsoft 365 mail/calendar connections; see [Personal email and calendar connections](#personal-email-and-calendar-connections)
 - **QuickBooks Online** – customer and invoice billing
-- **Apollo** – company enrichment
+- **treg** – company enrichment
 - **Cloudflare Access** – front-door authentication for the app (also supports service tokens)
 - **Meetily** – meeting summary/transcript import; see `docs/meetily-integration.md` and `integrations/meetily/`
 
@@ -257,7 +257,7 @@ Prerequisites: `pnpm exec wrangler login` as the account owner (`pnpm exec wrang
    - `CF_ACCESS_AUD` (the AUD tag from step 1)
    - `CRM_ALLOWED_EMAILS`, `CRM_TOKEN_ENCRYPTION_KEY` (a fresh key is fine: the export leaves out OAuth tokens and webhook secrets, which are the only data encrypted with it, so you reconnect integrations and recreate webhooks on the new site instead)
    - `RESEND_API_KEY`, `RESEND_FROM_EMAIL`, `RESEND_WEBHOOK_SECRET`
-   - `OPENAI_API_KEY`, `APOLLO_API_KEY`
+   - `OPENAI_API_KEY`, `TREG_TOKEN`
    - `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`
    - `MS_CLIENT_ID`, `MS_CLIENT_SECRET`, `MS_TENANT_ID`
    - `QUICKBOOKS_CLIENT_ID`, `QUICKBOOKS_CLIENT_SECRET`, `QUICKBOOKS_ENVIRONMENT`, `QUICKBOOKS_DEFAULT_ITEM_ID`
