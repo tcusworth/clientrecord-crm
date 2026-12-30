@@ -1,0 +1,1 @@
+ALTER TABLE `automation_sequences` ADD `send_via` text DEFAULT 'resend' NOT NULL;

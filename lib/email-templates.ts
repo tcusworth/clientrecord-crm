@@ -20,9 +20,22 @@ const websiteFor = (sendingDomain = "") => { const host = sendingDomain.trim().t
 const button = (label: string, href: string) => href ? `<table role="presentation" cellspacing="0" cellpadding="0"><tr><td style="border-radius:8px;background:#3968ff"><a href="${escapeHtml(href)}" style="display:inline-block;padding:13px 22px;color:#ffffff;font:700 14px Arial,sans-serif;text-decoration:none">${label}</a></td></tr></table>` : "";
 const imageBlock = (label: string, height = 220) => `<table role="presentation" width="100%" cellspacing="0" cellpadding="0"><tr><td height="${height}" align="center" style="height:${height}px;background:#e7ecf6;color:#71809b;font:700 13px Arial,sans-serif;letter-spacing:.08em;text-transform:uppercase">${label}</td></tr></table>`;
 
+// Merge fields for sequence steps: {{first_name}} and {{company}} (falls back to "your company").
+export function mergeSequenceText(text: string, values: { firstName: string; company?: string }) {
+  return text.replaceAll("{{first_name}}", () => values.firstName).replaceAll("{{company}}", () => values.company?.trim() || "your company");
+}
+// Links in authored plain text: [label](https://…) becomes a link with that label; a bare https:// URL becomes a link to itself.
+// Runs on already-escaped text, so labels and URLs are escaped once and nothing the author typed becomes markup.
+function linkify(escaped: string) {
+  const anchors: string[] = [], keep = (html: string) => `\u0000${anchors.push(html) - 1}\u0000`;
+  const withLabels = escaped.replace(/\[([^\]\n]{1,200})\]\((https?:\/\/[^\s)<]+)\)/g, (_, label: string, href: string) => keep(`<a href="${href}">${label}</a>`));
+  const withBare = withLabels.replace(/https?:\/\/[^\s<\u0000]+[^\s<\u0000.,;:!?)]/g, href => keep(`<a href="${href}">${href}</a>`));
+  return withBare.replace(/\u0000(\d+)\u0000/g, (_, index: string) => anchors[Number(index)]);
+}
+
 // Sequence steps are authored as plain text: escape the body and merge values before converting newlines to <br>.
-export function sequenceEmailHtml(text: string, options: { firstName: string; businessName: string; physicalAddress: string; unsubscribeUrl: string }) {
-  const body = escapeHtml(text).replaceAll("{{first_name}}", () => escapeHtml(options.firstName)).replaceAll("\n", "<br>");
+export function sequenceEmailHtml(text: string, options: { firstName: string; company?: string; businessName: string; physicalAddress: string; unsubscribeUrl: string }) {
+  const body = linkify(escapeHtml(text).replaceAll("{{first_name}}", () => escapeHtml(options.firstName)).replaceAll("{{company}}", () => escapeHtml(options.company?.trim() || "your company"))).replaceAll("\n", "<br>");
   const address = options.physicalAddress.trim().split(/\s*\n\s*/).filter(Boolean).join(", ");
   const sender = [options.businessName.trim(), address].filter(Boolean).map(escapeHtml).join(" · ");
   return `<div style="font:16px Arial;line-height:1.6">${body}</div><div style="margin-top:32px;padding-top:16px;border-top:1px solid #e4e7ec;color:#667085;font:12px/1.7 Arial,sans-serif">${sender ? `${sender}<br>` : ""}<a href="${escapeHtml(options.unsubscribeUrl)}" style="color:#667085;text-decoration:underline">Unsubscribe</a> from these emails</div>`;

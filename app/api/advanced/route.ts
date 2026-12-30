@@ -11,7 +11,7 @@ async function readAll(user: NonNullable<Awaited<ReturnType<typeof crmUser>>>) {
   const [deals, sources, sequences, steps, enrollments, fields, values, members, logs, integration] = await Promise.all([
     env.DB.prepare("SELECT d.id,d.name,d.company,d.contact_id AS contactId,d.stage,d.owner,d.value,d.probability,d.next_step AS nextStep,d.close_date AS closeDate,d.lead_source AS leadSource,CASE WHEN d.stage_key IS NULL AND d.stage IN ('Won','Lost') THEN d.stage ELSE d.status END AS status,d.created_at AS createdAt,d.updated_at AS updatedAt,c.first_name||' '||c.last_name AS contactName FROM deals d LEFT JOIN contacts c ON c.id=d.contact_id ORDER BY d.updated_at DESC").all(),
     env.DB.prepare("SELECT id,name,spend,created_at AS createdAt,updated_at AS updatedAt FROM lead_sources ORDER BY name").all(),
-    env.DB.prepare("SELECT id,name,trigger_type AS triggerType,trigger_value AS triggerValue,active,created_at AS createdAt,updated_at AS updatedAt FROM automation_sequences ORDER BY created_at DESC").all(),
+    env.DB.prepare("SELECT id,name,trigger_type AS triggerType,trigger_value AS triggerValue,active,send_via AS sendVia,created_at AS createdAt,updated_at AS updatedAt FROM automation_sequences ORDER BY created_at DESC").all(),
     env.DB.prepare("SELECT id,sequence_id AS sequenceId,step_order AS stepOrder,delay_days AS delayDays,action_type AS actionType,subject,body,task_title AS taskTitle FROM automation_steps ORDER BY sequence_id,step_order").all(),
     env.DB.prepare("SELECT e.id,e.sequence_id AS sequenceId,e.contact_id AS contactId,e.current_step AS currentStep,e.status,e.next_run_at AS nextRunAt,e.enrolled_at AS enrolledAt,c.first_name||' '||c.last_name AS contactName,s.name AS sequenceName FROM automation_enrollments e JOIN contacts c ON c.id=e.contact_id JOIN automation_sequences s ON s.id=e.sequence_id ORDER BY e.enrolled_at DESC").all(),
     env.DB.prepare("SELECT id,entity_type AS entityType,name,field_key AS fieldKey,field_type AS fieldType,options,created_at AS createdAt FROM custom_field_definitions ORDER BY name").all(),
@@ -51,7 +51,7 @@ export async function POST(request: Request) {
   const user = await crmUser(request); if (!user) return Response.json({ error: "Sign in is required." }, { status: 401 });
   const body = await request.json() as Record<string, unknown>, action = clean(body.action);
   if (!can(user,"records.edit")) return Response.json({ error: "Record-edit permission is required." }, { status: 403 });
-  if (["createSequence","enrollSequence","runAutomations"].includes(action) && !can(user,"campaigns.send")) return Response.json({ error: "Campaign send permission is required for email sequences." }, { status: 403 });
+  if (["createSequence","enrollSequence","enrollSequenceByTag","setSequenceActive","runAutomations"].includes(action) && !can(user,"campaigns.send")) return Response.json({ error: "Campaign send permission is required for email sequences." }, { status: 403 });
   try {
     if (action === "createDeal" || action === "updateDeal") return Response.json({error:"Use the configurable pipeline workspace to create or update deals."},{status:409});
     if (action === "saveSource") {
@@ -61,7 +61,7 @@ export async function POST(request: Request) {
     }
     if (action === "createSequence") {
       const name = clean(body.name), rows = Array.isArray(body.steps) ? body.steps as Array<Record<string, unknown>> : []; if (!name || !rows.length) return Response.json({ error: "Sequence name and at least one step are required." }, { status: 400 });
-      const result = await env.DB.prepare("INSERT INTO automation_sequences (name,trigger_type,trigger_value,active,created_at,updated_at) VALUES (?,?,?,1,datetime('now'),datetime('now'))").bind(name, clean(body.triggerType, "Manual"), clean(body.triggerValue)).run();
+      const result = await env.DB.prepare("INSERT INTO automation_sequences (name,trigger_type,trigger_value,active,send_via,created_at,updated_at) VALUES (?,?,?,1,?,datetime('now'),datetime('now'))").bind(name, clean(body.triggerType, "Manual"), clean(body.triggerValue), body.sendVia === "microsoft" ? "microsoft" : "resend").run();
       const id = Number(result.meta.last_row_id); await env.DB.batch(rows.slice(0, 10).map((step, index) => env.DB.prepare("INSERT INTO automation_steps (sequence_id,step_order,delay_days,action_type,subject,body,task_title) VALUES (?,?,?,?,?,?,?)").bind(id, index, Math.max(0, Number(step.delayDays) || 0), clean(step.actionType, "task"), clean(step.subject), clean(step.body), clean(step.taskTitle))));
       await audit(user, action, "sequence", id, `Created sequence ${name}`, { name, stepCount: rows.length }); return Response.json({ id }, { status: 201 });
     }
@@ -70,6 +70,20 @@ export async function POST(request: Request) {
       if (!sequenceId || !contactId || !first) return Response.json({ error: "Choose a contact and sequence." }, { status: 400 });
       const result = await env.DB.prepare("INSERT INTO automation_enrollments (sequence_id,contact_id,current_step,status,next_run_at,enrolled_at) VALUES (?,?,0,'Active',datetime('now',?),datetime('now'))").bind(sequenceId, contactId, `+${Math.max(0, first.delayDays)} days`).run();
       await audit(user, action, "enrollment", result.meta.last_row_id, "Enrolled contact in follow-up sequence", body); return Response.json({ id: result.meta.last_row_id }, { status: 201 });
+    }
+    if (action === "enrollSequenceByTag") {
+      // Everyone tagged with this tag (case-insensitive) who can be emailed and isn't already active in the sequence.
+      const sequenceId = Number(body.sequenceId), tag = clean(body.tag); const first = await env.DB.prepare("SELECT delay_days AS delayDays FROM automation_steps WHERE sequence_id=? ORDER BY step_order LIMIT 1").bind(sequenceId).first<{ delayDays: number }>();
+      if (!sequenceId || !tag || !first) return Response.json({ error: "Choose a sequence and a tag." }, { status: 400 });
+      const result = await env.DB.prepare("INSERT INTO automation_enrollments (sequence_id,contact_id,current_step,status,next_run_at,enrolled_at) SELECT ?,c.id,0,'Active',datetime('now',?),datetime('now') FROM contacts c WHERE c.subscribed=1 AND EXISTS (SELECT 1 FROM json_each(CASE WHEN json_valid(c.tags) THEN c.tags ELSE '[]' END) t WHERE lower(trim(t.value))=lower(?)) AND NOT EXISTS (SELECT 1 FROM suppressions x WHERE lower(x.email)=lower(c.email) AND x.removed_at IS NULL) AND NOT EXISTS (SELECT 1 FROM automation_enrollments a WHERE a.sequence_id=? AND a.contact_id=c.id AND a.status='Active') RETURNING id").bind(sequenceId, `+${Math.max(0, first.delayDays)} days`, tag, sequenceId).all();
+      const enrolled = result.results.length;
+      await audit(user, action, "sequence", sequenceId, `Enrolled ${enrolled} contacts tagged ${tag}`, { sequenceId, tag, enrolled }); return Response.json({ count: enrolled }, { status: 201 });
+    }
+    if (action === "setSequenceActive") {
+      const id = Number(body.sequenceId), active = body.active === true; if (!id) return Response.json({ error: "Choose a sequence." }, { status: 400 });
+      const result = await env.DB.prepare("UPDATE automation_sequences SET active=?,updated_at=datetime('now') WHERE id=?").bind(active ? 1 : 0, id).run();
+      if (Number(result.meta.changes || 0) < 1) return Response.json({ error: "Sequence not found." }, { status: 404 });
+      await audit(user, action, "sequence", id, `${active ? "Resumed" : "Paused"} sequence`, { active }); return Response.json({ status: active ? "active" : "paused" });
     }
     if (action === "runAutomations") return Response.json(await runDueAutomations(user.email));
     if (action === "createField") {

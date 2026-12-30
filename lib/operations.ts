@@ -3,7 +3,8 @@ import { fromEmail, resend, resendConfigured, sendingIdentity, unsubscribeOption
 import { runCustomerSuccessAlerts } from "@/lib/customer-success";
 import { DEFAULT_OWNER_EMAIL } from "@/lib/crm-auth";
 import { syncAllAccounts } from "@/lib/integrations/sync-all";
-import { sequenceEmailHtml } from "@/lib/email-templates";
+import { mergeSequenceText, sequenceEmailHtml } from "@/lib/email-templates";
+import { sendSequenceMailFromMicrosoft } from "@/lib/integrations/microsoft-send";
 
 type Row = Record<string, unknown>;
 const json = (value: unknown) => JSON.stringify(value, (key, item) => /token|secret/i.test(key) ? "[redacted]" : item).slice(0, 32000);
@@ -31,28 +32,43 @@ async function recordDelivery(provider:string, kind:string, status:string, recip
     .bind(provider,kind,status,recipient,subject,externalId?String(externalId):null,error?String(error):"",json(context)).run();
 }
 
-export async function runDueAutomations(actor = "system") {
+// Sequences that send from the owner's Microsoft 365 mailbox: weekdays 7:00–15:59 America/Denver
+// (9–6 on the US East Coast), at most this many per hourly run so the mailbox sends at a human pace.
+export const MAILBOX_SENDS_PER_RUN = 15;
+export function inMailboxSendWindow(at: Date) {
+  const parts = new Intl.DateTimeFormat("en-US", { timeZone: "America/Denver", weekday: "short", hour: "numeric", hourCycle: "h23" }).formatToParts(at);
+  const weekday = parts.find(p => p.type === "weekday")?.value || "", hour = Number(parts.find(p => p.type === "hour")?.value);
+  return !["Sat", "Sun"].includes(weekday) && hour >= 7 && hour < 16;
+}
+
+export async function runDueAutomations(actor = "system", now = new Date()) {
   const started = await env.DB.prepare("INSERT INTO job_runs(job_type,status,started_at) VALUES ('sequences','Running',datetime('now'))").run();
-  const runId = Number(started.meta.last_row_id); let processed=0, failed=0;
+  const runId = Number(started.meta.last_row_id); let processed=0, failed=0, mailboxSends=0;
   try {
-    const due = await env.DB.prepare("SELECT e.id,e.sequence_id AS sequenceId,e.next_run_at AS nextRunAt,e.contact_id AS contactId,e.current_step AS currentStep,c.first_name AS firstName,c.last_name AS lastName,c.email,c.subscribed FROM automation_enrollments e JOIN contacts c ON c.id=e.contact_id WHERE e.status='Active' AND e.next_run_at<=datetime('now') ORDER BY e.next_run_at LIMIT 100").all<Row>();
+    const due = await env.DB.prepare("SELECT e.id,e.sequence_id AS sequenceId,e.next_run_at AS nextRunAt,e.contact_id AS contactId,e.current_step AS currentStep,c.first_name AS firstName,c.last_name AS lastName,c.email,c.company,c.subscribed,s.send_via AS sendVia FROM automation_enrollments e JOIN contacts c ON c.id=e.contact_id JOIN automation_sequences s ON s.id=e.sequence_id WHERE e.status='Active' AND s.active=1 AND e.next_run_at<=datetime('now') ORDER BY e.next_run_at LIMIT 100").all<Row>();
     for (const row of due.results) {
       // Claim the row (push next_run_at out 15 min) so overlapping runs (cron, page load, manual) process it once; a crashed run's claim expires.
       const claim = await env.DB.prepare("UPDATE automation_enrollments SET next_run_at=datetime('now','+15 minutes') WHERE id=? AND status='Active' AND next_run_at=?").bind(row.id,row.nextRunAt).run();
       if (Number(claim.meta.changes||0) < 1) continue; // < 1, not !== 1: D1 changes may count audit-trigger writes; the id matches at most one row.
       const step = await env.DB.prepare("SELECT * FROM automation_steps WHERE sequence_id=? AND step_order=?").bind(row.sequenceId,row.currentStep).first<Row>();
       if (!step) { await env.DB.prepare("UPDATE automation_enrollments SET status='Completed',completed_at=datetime('now') WHERE id=?").bind(row.id).run(); continue; }
+      const fromMailbox = row.sendVia === "microsoft" && step.action_type === "email";
+      // Mailbox sends go out in working hours only, a few per run; the rest stay due for a later run.
+      if (fromMailbox && (!inMailboxSendWindow(now) || mailboxSends >= MAILBOX_SENDS_PER_RUN)) { await env.DB.prepare("UPDATE automation_enrollments SET next_run_at=? WHERE id=? AND status='Active'").bind(row.nextRunAt,row.id).run(); continue; }
       try {
         if (step.action_type === "email") {
           const blocked = !row.subscribed || await env.DB.prepare("SELECT id FROM suppressions WHERE lower(email)=lower(?) AND removed_at IS NULL").bind(row.email).first();
           if (blocked) { await env.DB.prepare("UPDATE automation_enrollments SET status='Suppressed',stopped_reason='Contact is unsubscribed or suppressed',completed_at=datetime('now') WHERE id=?").bind(row.id).run(); continue; }
-          if (!resendConfigured()) throw new Error("Resend is not configured");
+          if (!fromMailbox && !resendConfigured()) throw new Error("Resend is not configured");
           const identity = await sendingIdentity(), unsubscribe = await unsubscribeOptions(String(row.email));
-          const html = sequenceEmailHtml(String(step.body||""),{firstName:String(row.firstName||"there"),businessName:identity.businessName||identity.fromName,physicalAddress:identity.physicalAddress,unsubscribeUrl:unsubscribe.url});
-          const sent = await resend("/emails",{method:"POST",body:JSON.stringify({from:fromEmail(identity),to:[row.email],reply_to:identity.replyToEmail||undefined,subject:step.subject,html,headers:unsubscribe.headers})}) as Row;
+          const merge = {firstName:String(row.firstName||"there"),company:String(row.company||"")}, subject = mergeSequenceText(String(step.subject||""),merge);
+          const html = sequenceEmailHtml(String(step.body||""),{...merge,businessName:identity.businessName||identity.fromName,physicalAddress:identity.physicalAddress,unsubscribeUrl:unsubscribe.url});
+          let externalId: unknown;
+          if (fromMailbox) { mailboxSends++; await sendSequenceMailFromMicrosoft(ownerEmail(),{to:String(row.email),subject,html}); }
+          else externalId = (await resend("/emails",{method:"POST",body:JSON.stringify({from:fromEmail(identity),to:[row.email],reply_to:identity.replyToEmail||undefined,subject,html,headers:unsubscribe.headers})}) as Row).id;
           await Promise.all([
-            env.DB.prepare("INSERT INTO activities(contact_id,type,note,happened_at) VALUES (?,'Automated email',?,datetime('now'))").bind(row.contactId,`Sequence email: ${step.subject}`).run(),
-            recordDelivery("resend","sequence","Sent",String(row.email),String(step.subject),sent.id,"",{enrollmentId:row.id,actor}),
+            env.DB.prepare("INSERT INTO activities(contact_id,type,note,happened_at) VALUES (?,'Automated email',?,datetime('now'))").bind(row.contactId,`Sequence email: ${subject}`).run(),
+            recordDelivery(fromMailbox?"microsoft":"resend","sequence","Sent",String(row.email),subject,externalId,"",{enrollmentId:row.id,actor}),
           ]);
         } else {
           await env.DB.prepare("INSERT INTO tasks(contact_id,title,due_date,owner,status,completed) VALUES (?,?,date('now'),?,'Open',0)").bind(row.contactId,step.task_title||"Sequence follow-up",actor).run();
@@ -65,7 +81,7 @@ export async function runDueAutomations(actor = "system") {
         processed++;
       } catch (error) {
         failed++; const message=error instanceof Error?error.message:String(error);
-        await Promise.all([env.DB.prepare("UPDATE automation_enrollments SET next_run_at=? WHERE id=? AND status='Active'").bind(row.nextRunAt,row.id).run(),recordDelivery("resend",String(step.action_type||"automation"),"Failed",String(row.email||""),String(step.subject||step.task_title||""),undefined,message,{enrollmentId:row.id}),systemEvent("error","automation","sequence-runner",message,{enrollmentId:row.id})]);
+        await Promise.all([env.DB.prepare("UPDATE automation_enrollments SET next_run_at=? WHERE id=? AND status='Active'").bind(row.nextRunAt,row.id).run(),recordDelivery(fromMailbox?"microsoft":"resend",String(step.action_type||"automation"),"Failed",String(row.email||""),String(step.subject||step.task_title||""),undefined,message,{enrollmentId:row.id}),systemEvent("error","automation","sequence-runner",message,{enrollmentId:row.id})]);
       }
     }
     await env.DB.prepare("UPDATE job_runs SET status=?,processed=?,failed=?,message=?,completed_at=datetime('now') WHERE id=?").bind(failed?"Completed with errors":"Completed",processed,failed,`${processed} processed`,runId).run();
